@@ -620,7 +620,7 @@ mod tests {
                     Algorithm::HS256,
                     "k1",
                     good.clone(),
-                    &jsonwebtoken::EncodingKey::from_secret(TEST_N.as_bytes()),
+                    &jsonwebtoken::EncodingKey::from_secret(TEST_N.as_bytes()).unwrap(),
                 ),
             ),
         ];
