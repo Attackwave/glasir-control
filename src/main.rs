@@ -1251,6 +1251,20 @@ glasir_control_permission_mirror_fresh {}\n",
                 }) else {
                     return respond(&mut stream, 404, "404 Not Found", "not found");
                 };
+                // The review runs these tools with this proxy's credential,
+                // so the caller's own allowlist has to cover them.
+                let needed: &[&str] = if trees.len() > 1 {
+                    &["detect_changes", "http_surface"]
+                } else {
+                    &["detect_changes"]
+                };
+                if trees.iter().any(|tree| {
+                    needed
+                        .iter()
+                        .any(|tool| !rights.may_tool_with_groups(user, groups, tree, tool))
+                }) {
+                    return respond(&mut stream, 403, "403 Forbidden", "tool not permitted");
+                }
                 // One tool call on one tree of the workspace: its HTTP status
                 // and JSON-RPC reply, or `None` when the tree is not answering.
                 let call = |tree_name: &str, tool: &str, arguments: serde_json::Value| {
@@ -1783,11 +1797,16 @@ glasir_control_permission_mirror_fresh {}\n",
             12,
             respond(&mut stream, 404, "404 Not Found", "no such tree"),
         ),
+        Route::To(_tree) if tool.is_err() => (
+            400,
+            18,
+            respond(&mut stream, 400, "400 Bad Request", "body is not JSON"),
+        ),
         Route::To(_tree)
             if who
                 .as_deref()
                 .zip(target_tree.as_deref())
-                .zip(tool.as_deref())
+                .zip(tool.as_ref().ok().and_then(|name| name.as_deref()))
                 .is_some_and(|((user, tree_name), tool_name)| {
                     !rights.may_tool_with_groups(user, groups, tree_name, tool_name)
                 }) =>
@@ -1942,21 +1961,18 @@ fn respond_ui(
     stream.flush()
 }
 
-/// Extracts the MCP tool name only from a well-formed `tools/call`. Requests
-/// that are not a tool invocation remain the Core's protocol responsibility;
-/// a policy can only constrain a name the proxy can establish unambiguously.
-fn mcp_tool_name(req: &proxy::Request) -> Option<String> {
+/// The MCP tool a request calls, if it calls one. `Err` is a POST whose body
+/// is not JSON: the Core reads a body more leniently than this proxy does, so
+/// a body unreadable here could still name a tool there, past the policy.
+fn mcp_tool_name(req: &proxy::Request) -> Result<Option<String>, ()> {
     if req.method != "POST" || !req.path.starts_with("/mcp/") {
-        return None;
+        return Ok(None);
     }
-    let value: serde_json::Value = serde_json::from_slice(&req.body).ok()?;
-    (value.get("method")?.as_str()? == "tools/call").then(|| {
-        value
-            .get("params")?
-            .get("name")?
-            .as_str()
-            .map(str::to_string)
-    })?
+    let value: serde_json::Value = serde_json::from_slice(&req.body).map_err(|_| ())?;
+    if value["method"].as_str() != Some("tools/call") {
+        return Ok(None);
+    }
+    Ok(value["params"]["name"].as_str().map(str::to_string))
 }
 
 /// A standard-compliant 401 with WWW-Authenticate per RFC 6750 & RFC 9728 and Enterprise Security Headers.
@@ -2148,6 +2164,29 @@ mod tests {
     fn a_granted_but_unconfigured_tree_is_not_found() {
         let r = rights::parse("grant\tanna\tghost\n");
         assert_eq!(route(&r, Some("anna"), "/mcp/ghost"), Route::NotFound);
+    }
+
+    #[test]
+    fn a_body_the_proxy_cannot_read_is_not_a_request_without_a_tool() {
+        let post = |body: &[u8]| {
+            mcp_tool_name(&proxy::Request {
+                method: "POST".into(),
+                path: "/mcp/alpha".into(),
+                headers: Vec::new(),
+                body: body.to_vec(),
+            })
+        };
+        let call = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"impact"}}"#;
+        assert_eq!(post(call), Ok(Some("impact".into())));
+        assert_eq!(
+            post(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+            Ok(None)
+        );
+        // One byte that is not UTF-8: the Core would replace it and run the call.
+        let mut blind = call[..call.len() - 1].to_vec();
+        blind.extend_from_slice(b",\"x\":\"\xff\"}");
+        assert_eq!(post(&blind), Err(()));
+        assert_eq!(post(b""), Err(()));
     }
 
     #[test]

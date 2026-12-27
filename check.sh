@@ -69,7 +69,7 @@ PIDS="$! $(jobs -p | tr '\n' ' ')"
 
 python3 - > "$WORK/tokens" <<'PY'
 import hashlib
-for name, tok in [("anna", "tok-anna"), ("bruno", "tok-bruno"), ("clara", "tok-clara"), ("dora", "tok-dora"), ("erik", "tok-erik"), ("fritz", "tok-fritz")]:
+for name, tok in [("anna", "tok-anna"), ("bruno", "tok-bruno"), ("clara", "tok-clara"), ("dora", "tok-dora"), ("erik", "tok-erik"), ("fritz", "tok-fritz"), ("gina", "tok-gina")]:
     print(f"{hashlib.sha256(tok.encode()).hexdigest()}\t{name}\t0")
 PY
 
@@ -358,6 +358,9 @@ PIDS="$PIDS $!"
 PIDS="$PIDS $!"
 printf 'tree\tshop\t127.0.0.1:7003\t%s\ntree\tweb\t127.0.0.1:7004\t%s\ngrant\tbruno\tshop\ngrant\tbruno\tweb\nworkspace\tstore\tshop,web\n' \
   "$SHOP_TOKEN" "$WEB_TOKEN" > "$WORK/xrights.tsv"
+# gina reaches both trees through a role that allows one tool on each.
+printf 'role\tanalyst\tshop,web\nmember\tgina\tanalyst\nrole-tool\tanalyst\tshop\tquery_graph\nrole-tool\tanalyst\tweb\tquery_graph\n' \
+  >> "$WORK/xrights.tsv"
 "$CONTROL" --listen 127.0.0.1:8802 --rights "$WORK/xrights.tsv" --tokens "$WORK/tokens" \
   --audit "$WORK/xaudit.jsonl" >/dev/null 2>&1 &
 PIDS="$PIDS $!"
@@ -368,6 +371,18 @@ CALLERS=$(printf %s "$XREVIEW" | python3 -c 'import sys,json; r=json.load(sys.st
 is "the changed handler is called from the other repository" \
   "src/OrderApi.java#show<-web:src/orders.ts#one" "$CALLERS"
 case "$XREVIEW" in *'"cross_repo_routes":2'*) ok "both requests reach the other repository" ;; *) fail "cross-repo routes: $(printf %s "$XREVIEW" | head -c 300)" ;; esac
+
+
+echo "tool allowlist"
+xcall() { curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8802/mcp/shop -H "Authorization: Bearer tok-gina" --data-binary "$1"; }
+FORBIDDEN='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_code_snippet","arguments":{"symbol":"src/OrderApi.java#show"}}'
+is "an allowed tool is forwarded" 200 "$(xcall "$Q")"
+is "a tool outside the allowlist is refused" 403 "$(xcall "$FORBIDDEN}")"
+# The Core replaces a byte that is not UTF-8 and would run the call.
+printf '%s,"x":"\377"}' "$FORBIDDEN" > "$WORK/blind.bin"
+is "a body the proxy cannot read is refused, not forwarded" 400 "$(xcall "@$WORK/blind.bin")"
+is "the review runs no tool outside the allowlist" 403 "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8802/api/review/impact \
+  -H 'Authorization: Bearer tok-gina' -d '{"workspace":"store","rev":"HEAD~1","depth":3}')"
 
 echo
 if [ "$FAILED" = 0 ]; then echo "all checks passed"; else echo "FAILURES"; fi
