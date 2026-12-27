@@ -91,7 +91,7 @@ image digests and secret-manager resources are set. Apply
 
 After a `v*` tag is published, deploy an immutable digest, never a
 mutable tag. Verify the keyless Cosign signature and SLSA provenance before
-admission:
+admission (cosign 3 or later; version 2 does not read the published bundle):
 
 ```sh
 DIGEST='sha256:published-image-digest'
