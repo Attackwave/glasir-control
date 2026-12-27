@@ -227,7 +227,10 @@ fetches GitHub repository collaborators and GitLab effective group members,
 then atomically replaces all mapped tree grants in one write. Once the lease
 expires after a failed reconciliation, the proxy returns `503` for every tree
 rather than serving rights that may have missed a revocation. Webhooks
-accelerate propagation; they are not treated as the complete source of truth.
+accelerate propagation; they are not treated as the complete source of truth,
+and neither a webhook nor an approved proposal renews the lease: it runs from
+the last complete reconciliation. Without `--sync-interval` the lease is the
+modification time of the rights file, for a mirror refreshed from outside.
 
 ```bash
 export GLASIR_GITHUB_TOKEN=github-fine-grained-read-token

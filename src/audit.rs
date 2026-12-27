@@ -471,6 +471,19 @@ fn canonical_event(entry: &serde_json::Value) -> Result<String, &'static str> {
 }
 
 /// Formats a record into clean, unescaped/escaped JSON.
+/// The recorded part of a request path. The request line may be 8 KiB and
+/// needs no credential, so recording it whole lets anyone who reaches the
+/// port fill the log and rotate earlier records out of it.
+const MAX_PATH: usize = 256;
+
+fn clip(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 fn format_jsonl(rec: &Record, missed: u64) -> String {
     let who_str = match &rec.who {
         Some(w) => format!("\"{}\"", escape_json(w)),
@@ -491,8 +504,8 @@ fn format_jsonl(rec: &Record, missed: u64) -> String {
         rec.ts,
         who_str,
         tree_str,
-        escape_json(&rec.method),
-        escape_json(&rec.path),
+        escape_json(clip(&rec.method, 16)),
+        escape_json(clip(&rec.path, MAX_PATH)),
         rec.status,
         rec.bytes,
         rec.duration_ms,
@@ -521,6 +534,25 @@ fn escape_json(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_request_line_is_recorded_up_to_a_bound() {
+        let rec = Record {
+            ts: 1,
+            who: None,
+            tree: None,
+            method: "G".repeat(8000),
+            path: format!("/{}\u{e4}", "A".repeat(254)).repeat(30),
+            status: 404,
+            bytes: 0,
+            duration_ms: 0,
+            client_addr: "127.0.0.1:1".into(),
+        };
+        let json = format_jsonl(&rec, 0);
+        assert!(json.len() < 500, "{} bytes", json.len());
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["path"].as_str().unwrap().len(), 255);
+    }
 
     #[test]
     fn format_jsonl_renders_valid_json() {

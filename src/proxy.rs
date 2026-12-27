@@ -30,6 +30,23 @@ impl Request {
     }
 }
 
+/// A reader that fails once its deadline has passed. The socket's read
+/// timeout bounds each read; this bounds the request, so a client sending a
+/// byte now and then cannot hold a connection slot.
+pub struct Deadline<R> {
+    pub inner: R,
+    pub until: std::time::Instant,
+}
+
+impl<R: Read> Read for Deadline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if std::time::Instant::now() >= self.until {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.inner.read(buf)
+    }
+}
+
 /// Bounded limits for memory safety.
 const MAX_LINE_BYTES: usize = 8 * 1024; // 8 KB per line limit against Slowloris
 const MAX_HEADERS: usize = 100; // Cap header count
