@@ -124,6 +124,35 @@ ENDPOINTS
   POST /v1/events                 Audit ingest (--audit-ingest listener only, mTLS + HMAC)
 ";
 
+/// Whether the mirrored rights are within their lease. With periodic
+/// reconciliation the lease runs from the last complete one: a webhook or an
+/// approved proposal rewrites the rights file too, and must not renew it.
+/// Without it the file's mtime is the lease, for a mirror refreshed from
+/// outside this process.
+fn mirror_fresh(
+    max_age: Option<std::time::Duration>,
+    reconciled: Option<&std::sync::Mutex<Instant>>,
+    rights: &rights::Watched,
+) -> bool {
+    let Some(max_age) = max_age else { return true };
+    match reconciled {
+        Some(at) => at.lock().map(|at| at.elapsed() <= max_age).unwrap_or(false),
+        None => rights.is_fresh(max_age),
+    }
+}
+
+impl Config {
+    fn mirror_is_fresh(&self) -> bool {
+        mirror_fresh(self.sync_max_age, self.reconciled.as_ref(), &self.rights)
+    }
+
+    fn mark_reconciled(&self) {
+        if let Some(Ok(mut at)) = self.reconciled.as_ref().map(|at| at.lock()) {
+            *at = Instant::now();
+        }
+    }
+}
+
 struct Config {
     rights: rights::Watched,
     tokens: auth::Tokens,
@@ -137,6 +166,8 @@ struct Config {
     sso: Option<auth::Sso>,
     sync_max_age: Option<std::time::Duration>,
     sync_interval: Option<std::time::Duration>,
+    /// When the code host was last read in full. Set with `--sync-interval`.
+    reconciled: Option<std::sync::Mutex<Instant>>,
     backend_tls: Option<backend_tls::BackendTls>,
     cross_repo_evidence: Option<serde_json::Value>,
     policy_proposals: std::path::PathBuf,
@@ -458,6 +489,7 @@ fn main() -> std::io::Result<()> {
         sso,
         sync_max_age,
         sync_interval,
+        reconciled: sync_interval.map(|_| std::sync::Mutex::new(Instant::now())),
         backend_tls,
         cross_repo_evidence,
         policy_proposals: policy_proposals.into(),
@@ -493,17 +525,19 @@ fn main() -> std::io::Result<()> {
             eprintln!("initial code-host reconciliation failed: {error}");
             std::process::exit(2);
         }
+        cfg.mark_reconciled();
         let sync_cfg = cfg.clone();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(interval);
-                if let Err(error) = sync::reconcile_remote(
+                match sync::reconcile_remote(
                     sync_cfg.rights.path(),
                     &sync_cfg.sync.repo_mapping,
                     sync_cfg.sync.github_token.as_deref(),
                     sync_cfg.sync.gitlab_token.as_deref(),
                 ) {
-                    eprintln!("code-host reconciliation failed: {error}");
+                    Ok(_) => sync_cfg.mark_reconciled(),
+                    Err(error) => eprintln!("code-host reconciliation failed: {error}"),
                 }
             }
         });
@@ -742,7 +776,11 @@ fn handle(cfg: &Config, mut stream: TcpStream) -> std::io::Result<()> {
         return too_many_requests(&mut stream);
     }
 
-    let Some(req) = proxy::read_request(&mut BufReader::new(&stream))? else {
+    let Some(req) = proxy::read_request(&mut BufReader::new(proxy::Deadline {
+        inner: &stream,
+        until: Instant::now() + IO_TIMEOUT,
+    }))?
+    else {
         return Ok(());
     };
 
@@ -789,9 +827,7 @@ fn handle(cfg: &Config, mut stream: TcpStream) -> std::io::Result<()> {
     // stricter: a load balancer must stop routing if the permission mirror has
     // expired or the configured identity source cannot admit a caller.
     if req.path == "/ready" {
-        let mirror_fresh = cfg
-            .sync_max_age
-            .is_none_or(|max_age| cfg.rights.is_fresh(max_age));
+        let mirror_fresh = cfg.mirror_is_fresh();
         let identity_ready = cfg.oidc.is_some() || cfg.tokens.configured();
         let trees_ready = !cfg.rights.current().trees.is_empty();
         let ready = mirror_fresh && identity_ready && trees_ready;
@@ -825,9 +861,7 @@ fn handle(cfg: &Config, mut stream: TcpStream) -> std::io::Result<()> {
             .as_ref()
             .map(|audit| audit.remote_failed())
             .unwrap_or(0);
-        let mirror_fresh = cfg
-            .sync_max_age
-            .is_none_or(|max_age| cfg.rights.is_fresh(max_age));
+        let mirror_fresh = cfg.mirror_is_fresh();
         let body = format!(
             "# TYPE glasir_control_active_connections gauge\n\
 glasir_control_active_connections {active}\n\
@@ -1079,9 +1113,7 @@ glasir_control_permission_mirror_fresh {}\n",
     // A webhook is a delta, not proof that no event was missed. Deployments
     // that mirror a code host enable this lease and refresh rights.tsv from a
     // complete source-of-truth reconciliation before it expires.
-    if let Some(max_age) = cfg.sync_max_age
-        && !cfg.rights.is_fresh(max_age)
-    {
+    if !cfg.mirror_is_fresh() {
         return respond(
             &mut stream,
             503,
@@ -2187,6 +2219,40 @@ mod tests {
         blind.extend_from_slice(b",\"x\":\"\xff\"}");
         assert_eq!(post(&blind), Err(()));
         assert_eq!(post(b""), Err(()));
+    }
+
+    #[test]
+    fn a_rewritten_rights_file_does_not_renew_the_lease() {
+        let path = std::env::temp_dir().join(format!("glasir-lease-{}", std::process::id()));
+        std::fs::write(&path, "tree\talpha\t127.0.0.1:7001\tsecret\n").unwrap();
+        let rights = rights::Watched::new(path.clone());
+        let minute = Some(std::time::Duration::from_secs(60));
+        let hour_ago = Instant::now().checked_sub(std::time::Duration::from_secs(3600));
+        let stale = std::sync::Mutex::new(hour_ago.unwrap());
+        // The file was written this instant, as a webhook would leave it.
+        assert!(!mirror_fresh(minute, Some(&stale), &rights));
+        assert!(mirror_fresh(
+            minute,
+            Some(&std::sync::Mutex::new(Instant::now())),
+            &rights
+        ));
+        assert!(mirror_fresh(minute, None, &rights));
+        assert!(mirror_fresh(None, Some(&stale), &rights));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_trickled_request_ends_at_the_deadline() {
+        let late = proxy::Deadline {
+            inner: &b"GET / HTTP/1.1\r\n\r\n"[..],
+            until: Instant::now(),
+        };
+        assert!(proxy::read_request(&mut BufReader::new(late)).is_err());
+        let in_time = proxy::Deadline {
+            inner: &b"GET / HTTP/1.1\r\n\r\n"[..],
+            until: Instant::now() + IO_TIMEOUT,
+        };
+        assert!(proxy::read_request(&mut BufReader::new(in_time)).is_ok());
     }
 
     #[test]
