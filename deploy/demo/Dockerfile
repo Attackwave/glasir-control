@@ -1,7 +1,7 @@
 # Demo only: Glasir Core and Control in one container, with fixed demo
 # credentials. Never expose it beyond localhost.
-ARG GLASIR_VERSION=v0.13.3
-ARG CONTROL_VERSION=v0.5.3
+ARG GLASIR_VERSION=v0.13.4
+ARG CONTROL_VERSION=v0.5.4
 FROM ghcr.io/attackwave/glasir:${GLASIR_VERSION} AS core
 FROM ghcr.io/attackwave/glasir-control:${CONTROL_VERSION} AS control
 FROM debian:bookworm-slim
