@@ -332,6 +332,22 @@ pub fn handle_gitlab_webhook(
     }
 }
 
+/// Holds the rights file for one read-modify-write, until the returned file
+/// is dropped. Two writers that read the same content would each rename
+/// their own result over the other's, and the earlier change would be lost.
+pub(crate) fn lock_rights(rights_path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let lock = opts.open(format!("{}.lock", rights_path.display()))?;
+    crate::audit::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
 /// Atomically modifies the `rights.tsv` file, preserving existing trees and comments.
 pub fn apply_sync_action(rights_path: &Path, action: &SyncAction) -> std::io::Result<()> {
     apply_sync_actions(rights_path, std::slice::from_ref(action))
@@ -364,6 +380,7 @@ pub fn apply_sync_actions(rights_path: &Path, actions: &[SyncAction]) -> std::io
         }
     }
 
+    let _held = lock_rights(rights_path)?;
     let content = std::fs::read_to_string(rights_path).unwrap_or_default();
     let updated = actions.iter().fold(content, |current, action| {
         mutate_rights_content(&current, action)
@@ -651,6 +668,38 @@ pub fn extract_nested_field(json: &str, path: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_revocations_all_land() {
+        let dir = std::env::temp_dir().join(format!("glasir-sync-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rights = dir.join("rights.tsv");
+        let users: Vec<String> = (0..40).map(|n| format!("user{n}")).collect();
+        let mut content = String::from("tree\talpha\t127.0.0.1:7001\tsecret\n");
+        for user in &users {
+            content.push_str(&format!("grant\t{user}\talpha\n"));
+        }
+        std::fs::write(&rights, content).unwrap();
+        std::thread::scope(|scope| {
+            for user in &users {
+                let rights = &rights;
+                scope.spawn(move || {
+                    apply_sync_action(
+                        rights,
+                        &SyncAction::Revoke {
+                            user: user.clone(),
+                            tree: "alpha".into(),
+                        },
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        let left = std::fs::read_to_string(&rights).unwrap();
+        assert!(!left.contains("grant"), "revocations were lost:\n{left}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn test_hmac_sha256_matches_rfc4231_vector() {

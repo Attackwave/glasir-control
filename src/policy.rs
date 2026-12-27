@@ -84,6 +84,7 @@ pub fn approve(
     }
     // Approving writes the whole file, so a proposal made against an older
     // policy would silently undo whatever was approved since.
+    let _held = crate::sync::lock_rights(active).map_err(|e| e.to_string())?;
     let current = std::fs::read_to_string(active).map_err(|e| e.to_string())?;
     if value["base_sha256"].as_str() != Some(&crate::auth::sha256_hex(current.as_bytes())) {
         return Err("the active policy changed since this proposal was made".into());

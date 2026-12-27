@@ -119,6 +119,11 @@ role-tool analyst  alpha  query_graph,explain_node,shortest_path
 member    erin     analyst
 ```
 
+A request body that is not JSON is refused with 400 instead of being
+forwarded, so no call reaches a tree unchecked. The workspace review runs
+`detect_changes` and `http_surface`; a caller whose allowlist lacks them gets
+403 there too.
+
 OIDC groups are never trusted as roles directly. Map each IdP group explicitly
 to local roles; groups without a `group` entry grant nothing. The claim name is
 configurable for providers that do not use `groups`:

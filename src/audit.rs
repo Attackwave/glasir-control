@@ -266,7 +266,7 @@ fn last_hmac(path: &Path) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn lock_exclusive(file: &std::fs::File) -> std::io::Result<()> {
+pub(crate) fn lock_exclusive(file: &std::fs::File) -> std::io::Result<()> {
     let result = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(file), libc::LOCK_EX) };
     if result == 0 {
         Ok(())
@@ -286,7 +286,7 @@ fn unlock(file: &std::fs::File) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn lock_exclusive(_: &std::fs::File) -> std::io::Result<()> {
+pub(crate) fn lock_exclusive(_: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
