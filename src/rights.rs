@@ -477,10 +477,21 @@ pub fn compose(
     for (role, ts) in submitted_rights.roles {
         both.roles.entry(role).or_default().extend(ts);
     }
+    // A role or workspace named outside the scope belongs to somebody else:
+    // a second line with its name would be merged into it.
+    let named = |line: &str| -> Option<(String, String)> {
+        let mut fields = line.split('\t').map(str::trim).filter(|s| !s.is_empty());
+        let kind = fields
+            .next()
+            .filter(|k| matches!(*k, "role" | "workspace"))?;
+        Some((kind.to_string(), fields.next()?.to_string()))
+    };
+    let mut taken = std::collections::BTreeSet::new();
     let mut out = String::new();
     for line in active.lines() {
         let inside = line_trees(line.trim(), &both).is_some_and(|t| t.is_subset(trees));
         if !inside {
+            taken.extend(named(line));
             out.push_str(line);
             out.push('\n');
         }
@@ -489,6 +500,12 @@ pub fn compose(
         let line = line.trim_end();
         if line.trim().is_empty() {
             continue;
+        }
+        if named(line).is_some_and(|name| taken.contains(&name)) {
+            return Err(format!(
+                "line {}: that name is in use outside your tenants",
+                n + 1
+            ));
         }
         match line_trees(line.trim(), &both) {
             Some(t) if t.is_subset(trees) => {
@@ -986,6 +1003,7 @@ grant\tcarla\tgamma
 tenant\tpayments\talpha
 tenant\tshop\tbeta
 tenant-admin\tpaula\tpayments
+workspace\tshopws\tbeta
 ";
 
     fn trees(names: &[&str]) -> std::collections::BTreeSet<String> {
@@ -1044,6 +1062,8 @@ tenant-admin\tpaula\tpayments
             "role\tadmin\talpha\n",
             "grant\tpaula\tbeta\n",
             "role\tpay-dev\talpha,beta\n",
+            "role\tshop-dev\talpha\n",
+            "workspace\tshopws\talpha\n",
             "member\tpaula\tshop-dev\n",
             "tree\talpha\t10.0.0.1:1\tstolen\n",
             "tenant-admin\tpaula\tshop\n",
