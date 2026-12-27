@@ -105,7 +105,7 @@ pub fn is_valid_identifier(name: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Per-IP Token Bucket Rate Limiter.
+/// Token bucket rate limiter, one bucket per key.
 pub struct RateLimiter {
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
     rate_per_sec: f64,
@@ -121,8 +121,8 @@ impl RateLimiter {
         }
     }
 
-    /// Checks if a client IP is allowed to make a request.
-    pub fn check_and_consume(&self, ip: &str, cost: f64) -> bool {
+    /// Whether `key` may spend `cost` now.
+    pub fn check_and_consume(&self, key: &str, cost: f64) -> bool {
         let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
 
@@ -131,7 +131,7 @@ impl RateLimiter {
             map.retain(|_, (_, last)| now.duration_since(*last).as_secs() < 300);
         }
 
-        let entry = map.entry(ip.to_string()).or_insert((self.capacity, now));
+        let entry = map.entry(key.to_string()).or_insert((self.capacity, now));
         let elapsed = now.duration_since(entry.1).as_secs_f64();
         entry.1 = now;
 

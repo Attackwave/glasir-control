@@ -35,7 +35,12 @@ impl Entry {
         let mut f = line.split('\t');
         let hash = f.next()?.trim().to_string();
         let name = f.next()?.trim().to_string();
-        let expires = f.next().unwrap_or("0").trim().parse().unwrap_or(0);
+        // An expiry that does not parse is a corrupt line, not a credential
+        // without one.
+        let expires = match f.next().map(str::trim) {
+            None | Some("") => 0,
+            Some(text) => text.parse().ok()?,
+        };
         // A line missing either half is corrupt, not a credential that matches
         // everything — refuse it rather than letting it into the set.
         if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) || name.is_empty() {
@@ -175,6 +180,12 @@ impl Oidc {
         cache.1.clone()
     }
 
+    /// Whether a token could be checked right now: the key file is there
+    /// and holds a key.
+    pub fn usable(&self) -> bool {
+        !self.keys().is_empty()
+    }
+
     /// Validates the token and returns only explicitly configured group claims.
     /// A missing or malformed groups claim is an empty set, never an error that
     /// falls back to a permissive local role.
@@ -198,6 +209,7 @@ impl Oidc {
         validation.set_issuer(&[self.issuer.as_str()]);
         validation.set_audience(&[self.audience.as_str()]);
         validation.validate_exp = true;
+        validation.validate_nbf = true;
         // An absent claim is not checked unless it is required, so a token
         // with no audience passed the audience check.
         validation.set_required_spec_claims(&["exp", "iss", "aud"]);
@@ -551,6 +563,10 @@ mod tests {
             identify(&sign(Algorithm::RS256, "k1", good.clone(), &rsa)).as_deref(),
             Some("anna")
         );
+        assert!(oidc.usable());
+        let mut early = good.clone();
+        early["nbf"] = 4_102_444_000u64.into();
+        assert_eq!(identify(&sign(Algorithm::RS256, "k1", early, &rsa)), None);
         let refused = [
             (
                 "issuer",
@@ -696,6 +712,10 @@ mod tests {
         // bruno's expired at 100; anna's never expires, so she still answers.
         assert_eq!(identify(&entries, "good", 200).as_deref(), Some("anna"));
         assert_eq!(identify(&entries, "wrong", 50), None);
+        // An expiry that is not a number drops the line; none at all is 0.
+        let dated = read_str(&format!("{live}\tolga\t2020-01-01\n"));
+        assert!(dated.is_empty());
+        assert_eq!(read_str(&format!("{live}\tolga\n"))[0].expires, 0);
     }
 
     #[test]

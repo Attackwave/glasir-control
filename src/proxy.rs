@@ -209,14 +209,14 @@ pub enum Route {
 }
 
 /// Decides a request. Authentication first, then the grant, then the tree.
-pub fn route(rights: &Rights, user: Option<&str>, path: &str) -> Route {
+pub fn route(rights: &Rights, user: Option<&str>, groups: &[String], path: &str) -> Route {
     let Some(user) = user else {
         return Route::Unauthenticated;
     };
     let Some(name) = tree_of(path) else {
         return Route::NotFound;
     };
-    if !rights.may(user, &name) {
+    if !rights.may_with_groups(user, groups, &name) {
         return Route::NotFound;
     }
     match rights.tree(&name) {

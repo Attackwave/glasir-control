@@ -95,6 +95,7 @@ impl Rights {
     ///
     /// Unknown user, unknown tree and ungranted tree are one answer on purpose:
     /// the caller must not be able to tell them apart. See `route`.
+    #[cfg(test)]
     pub fn may(&self, user: &str, tree: &str) -> bool {
         self.may_with_groups(user, &[], tree)
     }
@@ -443,9 +444,9 @@ pub fn line_trees(line: &str, rights: &Rights) -> Option<std::collections::BTree
             }
             all
         }
-        ["workspace-package", workspace, _] => {
-            rights.workspaces.get(*workspace)?.iter().cloned().collect()
-        }
+        // Package names are free text matched against the evidence of every
+        // tenant, so the trees of the workspace do not bound what they reach.
+        ["workspace-package", ..] => return None,
         _ => return None,
     };
     (!set.is_empty()).then_some(set)
@@ -1052,6 +1053,8 @@ workspace\tshopws\tbeta
         assert!(validate_text(&composed).is_valid());
         assert!(composed.contains("member\tdora\tpay-dev"));
         assert!(composed.contains("secret-b") && composed.contains("tenant-admin\tpaula"));
+        // Package lines reach the evidence of every tenant: global only.
+        assert!(line_trees("workspace-package\tshopws\tshop-api@1.0", &parse(TENANTS)).is_none());
         // Dropping a line inside the scope removes it.
         let dropped = compose(TENANTS, "role\tpay-dev\talpha\n", &scope).unwrap();
         assert!(!dropped.contains("member\tanna"));
