@@ -1,6 +1,6 @@
 # Build a pinned, reproducible control-plane image. Policy, credentials and
 # audit storage are always mounted at runtime.
-FROM rust:1.88-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0 AS build
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
