@@ -16,5 +16,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # The build stage is the only build on the crate's `rust-version`;
+    # its digest follows, its Rust version does not.
+    ignore:
+      - dependency-name: rust
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     commit-message:
       prefix: ci
