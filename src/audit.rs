@@ -303,7 +303,11 @@ pub fn verify(path: &Path, signing_key: &[u8]) -> Result<usize, String> {
     }
     let mut segments = Vec::new();
     let backup = rotated_path(path);
-    if backup.exists() {
+    // One earlier generation is kept. From the second rotation on, the
+    // oldest record present continues a chain whose start is gone: it is
+    // taken as the anchor then, and only then.
+    let mut anchor = backup.exists();
+    if anchor {
         segments.push(backup);
     }
     segments.push(path.to_path_buf());
@@ -343,6 +347,9 @@ pub fn verify(path: &Path, signing_key: &[u8]) -> Result<usize, String> {
                         line_no + 1
                     )
                 })?;
+            if std::mem::take(&mut anchor) {
+                previous = recorded_previous.to_string();
+            }
             if !crate::sync::constant_time_eq(recorded_previous.as_bytes(), previous.as_bytes()) {
                 return Err(format!(
                     "{}:{}: audit chain discontinuity",
@@ -660,6 +667,24 @@ mod tests {
             .unwrap()
             .replace("\"status\":200", "\"status\":201");
         std::fs::write(&path, edited).unwrap();
+        assert!(verify(&path, key).is_err());
+
+        // After a second rotation the kept generation starts mid-chain.
+        let backup = rotated_path(&path);
+        let _ = std::fs::remove_file(&path);
+        write_record(&path, &record, 0, Some(key), "").unwrap();
+        std::fs::rename(&path, &backup).unwrap();
+        write_record(&path, &record, 0, Some(key), "").unwrap();
+        std::fs::rename(&path, &backup).unwrap();
+        write_record(&path, &record, 0, Some(key), "").unwrap();
+        assert_eq!(verify(&path, key).unwrap(), 2);
+        // A record missing between the two files still breaks the chain,
+        // and so does a head cut from a log that never rotated.
+        write_record(&path, &record, 0, Some(key), "").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{}\n", text.lines().last().unwrap())).unwrap();
+        assert!(verify(&path, key).is_err());
+        std::fs::remove_file(&backup).unwrap();
         assert!(verify(&path, key).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -851,7 +851,10 @@ fn handle(cfg: &Config, mut stream: TcpStream) -> std::io::Result<()> {
     // expired or the configured identity source cannot admit a caller.
     if req.path == "/ready" {
         let mirror_fresh = cfg.mirror_is_fresh();
-        let identity_ready = cfg.oidc.is_some() || cfg.tokens.configured();
+        let identity_ready = match &cfg.oidc {
+            Some(oidc) => oidc.usable(),
+            None => cfg.tokens.configured(),
+        };
         let trees_ready = !cfg.rights.current().trees.is_empty();
         let ready = mirror_fresh && identity_ready && trees_ready;
         let status = if ready { 200 } else { 503 };
@@ -1822,7 +1825,7 @@ glasir_control_permission_mirror_fresh {}\n",
     let target_tree = proxy::tree_of(&req.path);
     let tool = mcp_tool_name(&req);
     let rights = cfg.rights.current();
-    let route = proxy::route(&rights, who.as_deref(), &req.path);
+    let route = proxy::route(&rights, who.as_deref(), groups, &req.path);
     let (status_code, bytes_sent, res) = match route {
         Route::Unauthenticated => (401, 34, unauthorized(&mut stream)),
         Route::NotFound => (
@@ -2157,10 +2160,23 @@ mod tests {
     #[test]
     fn a_tree_you_may_not_reach_looks_like_one_that_is_not_there() {
         let r = fixture();
-        assert_eq!(route(&r, Some("anna"), "/mcp/beta"), Route::NotFound);
-        assert_eq!(route(&r, Some("anna"), "/mcp/gamma"), Route::NotFound);
+        assert_eq!(route(&r, Some("anna"), &[], "/mcp/beta"), Route::NotFound);
+        assert_eq!(route(&r, Some("anna"), &[], "/mcp/gamma"), Route::NotFound);
+        // A role reached through a group opens the tree like a grant does.
+        let mapped = rights::parse(
+            "tree\tbeta\t127.0.0.1:7002\tsecret-b\nrole\tplatform\tbeta\ngroup\tidp-platform\tplatform\n",
+        );
+        let groups = ["idp-platform".to_string()];
         assert!(matches!(
-            route(&r, Some("anna"), "/mcp/alpha"),
+            route(&mapped, Some("gina"), &groups, "/mcp/beta"),
+            Route::To(_)
+        ));
+        assert_eq!(
+            route(&mapped, Some("gina"), &[], "/mcp/beta"),
+            Route::NotFound
+        );
+        assert!(matches!(
+            route(&r, Some("anna"), &[], "/mcp/alpha"),
             Route::To(_)
         ));
     }
@@ -2168,7 +2184,7 @@ mod tests {
     #[test]
     fn no_credential_is_not_a_missing_tree() {
         assert_eq!(
-            route(&fixture(), None, "/mcp/alpha"),
+            route(&fixture(), None, &[], "/mcp/alpha"),
             Route::Unauthenticated
         );
     }
@@ -2207,7 +2223,7 @@ mod tests {
     #[test]
     fn a_granted_but_unconfigured_tree_is_not_found() {
         let r = rights::parse("grant\tanna\tghost\n");
-        assert_eq!(route(&r, Some("anna"), "/mcp/ghost"), Route::NotFound);
+        assert_eq!(route(&r, Some("anna"), &[], "/mcp/ghost"), Route::NotFound);
     }
 
     #[test]

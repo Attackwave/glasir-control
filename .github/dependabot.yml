@@ -1,6 +1,6 @@
-# Security updates for Cargo dependencies come from the repository's
-# Dependabot security updates setting. This keeps the pinned action SHAs in
-# the workflows current, one grouped pull request a week.
+# An advisory against a Cargo dependency shows as an alert and as a failing
+# `cargo audit` in CI; nothing opens a pull request for it. This keeps the
+# pinned action SHAs and the base image digests current, once a week.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -10,5 +10,11 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    commit-message:
+      prefix: ci
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
     commit-message:
       prefix: ci
