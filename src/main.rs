@@ -75,7 +75,7 @@ OPTIONS
   --verify-audit <file>      Verify a signed audit log (requires --audit-key-file) and exit
   --access-review            Emit a deterministic, secret-free rights review JSON and exit
   --no-audit                 Disable audit logging
-  --rate-limit <req/s>       Rate limit per client IP (default: 200)
+  --rate-limit <req/s>       Rate limit per caller, per peer address when anonymous (default: 200)
   --allowed-origin <origin>  Exact browser Origin allowed to call this server
   --repo-map <file>          Explicit provider/repository-to-tree mapping for webhooks
   --sync-max-age <seconds>   Deny all tree access when mirrored rights are older
@@ -771,11 +771,6 @@ fn handle(cfg: &Config, mut stream: TcpStream) -> std::io::Result<()> {
         .map(|a| a.to_string())
         .unwrap_or_else(|_| "unknown".to_string());
 
-    // Rate Limiting Protection (Token Bucket per IP)
-    if !cfg.rate_limiter.check_and_consume(&client_ip, 1.0) {
-        return too_many_requests(&mut stream);
-    }
-
     let Some(req) = proxy::read_request(&mut BufReader::new(proxy::Deadline {
         inner: &stream,
         until: Instant::now() + IO_TIMEOUT,
@@ -783,6 +778,34 @@ fn handle(cfg: &Config, mut stream: TcpStream) -> std::io::Result<()> {
     else {
         return Ok(());
     };
+
+    let bearer = req
+        .header("authorization")
+        .and_then(|v| v.strip_prefix("Bearer "));
+    // OIDC mode never falls back to static credentials: accepting both turns
+    // the legacy token file into an unreviewed second authorization path.
+    let identity = match &cfg.oidc {
+        Some(oidc) => oidc.identify_with_groups(bearer),
+        None => cfg
+            .tokens
+            .identify(bearer, auth::now())
+            .map(|subject| auth::Identity {
+                subject,
+                groups: Vec::new(),
+            }),
+    };
+    let who = identity.as_ref().map(|identity| identity.subject.clone());
+    let groups = identity
+        .as_ref()
+        .map(|identity| identity.groups.as_slice())
+        .unwrap_or(&[]);
+
+    if !cfg
+        .rate_limiter
+        .check_and_consume(&limiter_key(who.as_deref(), &client_ip), 1.0)
+    {
+        return too_many_requests(&mut stream);
+    }
 
     // A browser origin is accepted only when explicitly allowlisted. Native
     // MCP clients omit Origin and remain supported.
@@ -1087,28 +1110,6 @@ glasir_control_permission_mirror_fresh {}\n",
         );
         return res;
     }
-
-    // Sync Status Endpoint
-    let bearer = req
-        .header("authorization")
-        .and_then(|v| v.strip_prefix("Bearer "));
-    // OIDC mode never falls back to static credentials: accepting both turns
-    // the legacy token file into an unreviewed second authorization path.
-    let identity = match &cfg.oidc {
-        Some(oidc) => oidc.identify_with_groups(bearer),
-        None => cfg
-            .tokens
-            .identify(bearer, auth::now())
-            .map(|subject| auth::Identity {
-                subject,
-                groups: Vec::new(),
-            }),
-    };
-    let who = identity.as_ref().map(|identity| identity.subject.clone());
-    let groups = identity
-        .as_ref()
-        .map(|identity| identity.groups.as_slice())
-        .unwrap_or(&[]);
 
     // A webhook is a delta, not proof that no event was missed. Deployments
     // that mirror a code host enable this lease and refresh rights.tsv from a
@@ -2024,6 +2025,17 @@ fn unauthorized(stream: &mut TcpStream) -> std::io::Result<()> {
 }
 
 /// A 429 Too Many Requests response.
+/// Whose bucket a request draws from: the caller's own once a credential
+/// names one, the peer address otherwise. Behind a reverse proxy every
+/// request has the proxy's address, so one bucket per address would let an
+/// anonymous flood lock every signed-in user out.
+fn limiter_key(who: Option<&str>, ip: &str) -> String {
+    match who {
+        Some(subject) => format!("user:{subject}"),
+        None => ip.to_string(),
+    }
+}
+
 fn too_many_requests(stream: &mut TcpStream) -> std::io::Result<()> {
     write!(
         stream,
@@ -2239,6 +2251,16 @@ mod tests {
         assert!(mirror_fresh(minute, None, &rights));
         assert!(mirror_fresh(None, Some(&stale), &rights));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn an_anonymous_flood_does_not_spend_a_callers_budget() {
+        let limiter = RateLimiter::new(1.0, 3.0);
+        let proxy = "10.0.0.1";
+        while limiter.check_and_consume(&limiter_key(None, proxy), 1.0) {}
+        assert!(limiter.check_and_consume(&limiter_key(Some("anna"), proxy), 1.0));
+        // A subject cannot name an address's bucket.
+        assert_ne!(limiter_key(Some(proxy), proxy), limiter_key(None, proxy));
     }
 
     #[test]
